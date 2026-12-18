@@ -27,6 +27,7 @@ class Prefs(ctx: Context) {
     var showNew: Boolean
         get() = sp.getBoolean("showNew", false)
         set(v) = sp.edit().putBoolean("showNew", v).apply()
+    val claudeApiKey get() = getS("claudeApiKey", "")
     val ebayClientId get() = getS("ebayClientId", "")
     val ebayClientSecret get() = getS("ebayClientSecret", "")
 
@@ -40,7 +41,8 @@ class Prefs(ctx: Context) {
             Field("minRoi", "OK判定の最低ROI（%）", "20"),
             Field("usdJpy", "ドル円レート", "150"),
             Field("ebayClientId", "eBay App ID（Client ID）", "", numeric = false),
-            Field("ebayClientSecret", "eBay Cert ID（Client Secret）", "", numeric = false, secret = true)
+            Field("ebayClientSecret", "eBay Cert ID（Client Secret）", "", numeric = false, secret = true),
+            Field("claudeApiKey", "Claude APIキー（英題作成用・空欄ならGoogle翻訳）", "", numeric = false, secret = true)
         )
     }
 }

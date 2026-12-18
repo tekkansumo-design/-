@@ -135,7 +135,7 @@ class MainActivity : AppCompatActivity() {
                 current = res
                 tvStatus.text = if (res.complete) "取得完了" else "一部のショップが未取得（タイムアウト）"
                 renderResult()
-                fetchEbay(res.jan ?: code, res.title)
+                fetchEbay(res.jan ?: code, res.title, res.category)
             }.onFailure {
                 tvStatus.text = "エラー: ${it.message}"
                 renderLinks(null)
@@ -145,7 +145,7 @@ class MainActivity : AppCompatActivity() {
 
     private var englishTitle: String? = null
 
-    private fun fetchEbay(code: String, title: String) {
+    private fun fetchEbay(code: String, title: String, category: String?) {
         val id = prefs.ebayClientId
         val secret = prefs.ebayClientSecret
         val requested = currentCode
@@ -154,11 +154,11 @@ class MainActivity : AppCompatActivity() {
             tvEbay.text = "eBay：設定でApp ID/Cert IDを入れると出品中の相場を表示します"
             Thread {
                 try {
-                    val en = Translator.toEnglish(Translator.cleanForSearch(title))
+                    val (en, by) = Translator.toEbayQuery(title, category, prefs.claudeApiKey)
                     runOnUiThread {
                         if (requested == currentCode) {
                             englishTitle = en
-                            tvEbay.text = "英題「$en」\n" + tvEbay.text
+                            tvEbay.text = "英題（$by）「$en」\n" + tvEbay.text
                             current?.let { renderLinks(it) }
                         }
                     }
@@ -182,9 +182,9 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread { if (requested == currentCode) tvEbay.text = "eBay（出品中）\n$byCode\n英題検索：翻訳中…" }
 
             val byTitle = try {
-                val en = Translator.toEnglish(Translator.cleanForSearch(title))
+                val (en, by) = Translator.toEbayQuery(title, category, prefs.claudeApiKey)
                 runOnUiThread { if (requested == currentCode) { englishTitle = en; current?.let { renderLinks(it) } } }
-                "英題「$en」\n" + line("英題検索", EbayClient.searchByKeyword(id, secret, en))
+                "英題（$by）「$en」\n" + line("英題検索", EbayClient.searchByKeyword(id, secret, en))
             } catch (e: Exception) {
                 "英題検索：取得失敗 ${e.message}"
             }

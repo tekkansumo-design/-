@@ -12,6 +12,7 @@ data class MnResult(
     val asin: String?,
     val jan: String?,
     val rank: Int?,
+    val category: String?,
     val newOffers: List<ShopOffer>,
     val usedOffers: List<ShopOffer>,
     val complete: Boolean
@@ -51,6 +52,7 @@ object MnParser {
             title = title,
             asin = ASIN.find(joined)?.groupValues?.get(1),
             jan = JAN.find(joined)?.groupValues?.get(1),
+            category = lines.indexOf("種類").takeIf { it >= 0 }?.let { lines.getOrNull(it + 1) },
             rank = RANK.find(joined)?.groupValues?.get(1)?.replace(",", "")?.toIntOrNull(),
             newOffers = newOffers,
             usedOffers = usedOffers,
