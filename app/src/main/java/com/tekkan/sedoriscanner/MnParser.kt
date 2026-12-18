@@ -13,6 +13,7 @@ data class MnResult(
     val jan: String?,
     val rank: Int?,
     val category: String?,
+    val imageUrl: String?,
     val newOffers: List<ShopOffer>,
     val usedOffers: List<ShopOffer>,
     val complete: Boolean
@@ -24,6 +25,7 @@ data class MnResult(
  */
 object MnParser {
     const val TITLE_MARK = "@@MN_TITLE_END@@"
+    const val IMG_MARK = "@@MN_IMG@@"
 
     private val PRICE = Regex("^([\\d,]+)円$")
     private val SELLERS = Regex("^(-|\\d+)$")
@@ -34,7 +36,9 @@ object MnParser {
 
     fun parse(fullText: String): MnResult {
         val docTitle = fullText.substringBefore(TITLE_MARK).trim()
-        val body = fullText.substringAfter(TITLE_MARK, fullText)
+        val imageUrl = fullText.substringAfter(IMG_MARK, "").trim().takeIf { it.startsWith("http") }
+            ?.replace(Regex("\\._[A-Z]{2}\\d+_\\."), "._SL500_.") // 大きめの画像に
+        val body = fullText.substringAfter(TITLE_MARK, fullText).substringBefore(IMG_MARK)
         val lines = body.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val joined = lines.joinToString(" ")
 
@@ -52,6 +56,7 @@ object MnParser {
             title = title,
             asin = ASIN.find(joined)?.groupValues?.get(1),
             jan = JAN.find(joined)?.groupValues?.get(1),
+            imageUrl = imageUrl,
             category = lines.indexOf("種類").takeIf { it >= 0 }?.let { lines.getOrNull(it + 1) },
             rank = RANK.find(joined)?.groupValues?.get(1)?.replace(",", "")?.toIntOrNull(),
             newOffers = newOffers,

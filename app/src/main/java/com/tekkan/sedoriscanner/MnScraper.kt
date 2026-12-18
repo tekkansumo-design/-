@@ -66,8 +66,12 @@ class MnScraper(private val webView: WebView) {
     private fun poll() {
         if (callback == null) return
         val myId = requestId
-        val js = "(function(){return document.title + '\\n" + MnParser.TITLE_MARK +
-            "\\n' + (document.body ? document.body.innerText : '');})()"
+        val js = "(function(){" +
+            "var img='';var ims=document.images;" +
+            "for(var i=0;i<ims.length;i++){var s=ims[i].getAttribute('data-src')||ims[i].getAttribute('src')||'';" +
+            "if(/media-amazon|images-amazon|ssl-images-amazon/.test(s)){img=s;break;}}" +
+            "return document.title + '\\n" + MnParser.TITLE_MARK + "\\n' + " +
+            "(document.body ? document.body.innerText : '') + '\\n" + MnParser.IMG_MARK + "' + img;})()"
         webView.evaluateJavascript(js) { raw ->
             if (myId != requestId || callback == null) return@evaluateJavascript
             val text = decode(raw)

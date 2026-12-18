@@ -1,6 +1,7 @@
 package com.tekkan.sedoriscanner
 
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -10,6 +11,7 @@ import android.view.inputmethod.EditorInfo
 import android.webkit.WebView
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.RadioButton
@@ -26,6 +28,7 @@ import com.google.android.material.switchmaterial.SwitchMaterial
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 
@@ -42,6 +45,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var progress: ProgressBar
     private lateinit var tvStatus: TextView
     private lateinit var tvTitle: TextView
+    private lateinit var ivProduct: ImageView
     private lateinit var tvMeta: TextView
     private lateinit var tvVerdict: TextView
     private lateinit var tvProfit: TextView
@@ -74,6 +78,7 @@ class MainActivity : AppCompatActivity() {
         progress = findViewById(R.id.progress)
         tvStatus = findViewById(R.id.tvStatus)
         tvTitle = findViewById(R.id.tvTitle)
+        ivProduct = findViewById(R.id.ivProduct)
         tvMeta = findViewById(R.id.tvMeta)
         tvVerdict = findViewById(R.id.tvVerdict)
         tvProfit = findViewById(R.id.tvProfit)
@@ -135,7 +140,7 @@ class MainActivity : AppCompatActivity() {
                 current = res
                 tvStatus.text = if (res.complete) "取得完了" else "一部のショップが未取得（タイムアウト）"
                 renderResult()
-                fetchEbay(res.jan ?: code, res.title, res.category)
+                fetchEbay(res)
             }.onFailure {
                 tvStatus.text = "エラー: ${it.message}"
                 renderLinks(null)
@@ -145,56 +150,71 @@ class MainActivity : AppCompatActivity() {
 
     private var englishTitle: String? = null
 
-    private fun fetchEbay(code: String, title: String, category: String?) {
+    private fun fetchEbay(res: MnResult) {
         val id = prefs.ebayClientId
         val secret = prefs.ebayClientSecret
         val requested = currentCode
         englishTitle = null
-        if (id.isBlank() || secret.isBlank()) {
-            tvEbay.text = "eBay：設定でApp ID/Cert IDを入れると出品中の相場を表示します"
-            Thread {
-                try {
-                    val (en, by) = Translator.toEbayQuery(title, category, prefs.claudeApiKey)
-                    runOnUiThread {
-                        if (requested == currentCode) {
-                            englishTitle = en
-                            tvEbay.text = (if (by == "未翻訳") "英題：翻訳できませんでした（${Translator.lastError ?: "-"}）\n" else "英題（$by）「$en」\n") + tvEbay.text
-                            current?.let { renderLinks(it) }
-                        }
-                    }
-                } catch (_: Exception) { }
-            }.start()
+
+        // 英題は「eBay売れた(英題)」リンク用に裏で作るだけ
+        Thread {
+            try {
+                val (en, by) = Translator.toEbayQuery(res.title, res.category, prefs.claudeApiKey)
+                if (by != "未翻訳") runOnUiThread {
+                    if (requested == currentCode) { englishTitle = en; current?.let { renderLinks(it) } }
+                }
+            } catch (_: Exception) { }
+        }.start()
+
+        val imgUrl = res.imageUrl
+        if (imgUrl == null) {
+            ivProduct.visibility = View.GONE
+            tvEbay.text = "eBay画像検索：モノサーチに商品画像がありません"
             return
         }
-        tvEbay.text = "eBay：取得中…"
+        tvEbay.text = "eBay画像検索：画像を取得中…"
         Thread {
-            val rate = prefs.usdJpy
-            fun yen(usd: Double?) = usd?.let { "$%.2f（約%,d円）".format(it, (it * rate).toInt()) } ?: "-"
-            fun line(label: String, s: EbaySummary) =
-                if (s.count == 0) "$label：該当なし"
-                else "$label ${s.total}件\n　最安 ${yen(s.minUsd)}\n　中央値 ${yen(s.medianUsd)}"
-
-            val byCode = try {
-                line("JAN検索", EbayClient.searchByCode(id, secret, code))
+            val image = try {
+                URL(imgUrl).openStream().use { it.readBytes() }
             } catch (e: Exception) {
-                "JAN検索：取得失敗 ${e.message}"
+                runOnUiThread { if (requested == currentCode) tvEbay.text = "eBay画像検索：画像の取得に失敗 ${e.message}" }
+                return@Thread
             }
-            runOnUiThread { if (requested == currentCode) tvEbay.text = "eBay（出品中）\n$byCode\n英題検索：翻訳中…" }
-
-            val byTitle = try {
-                val (en, by) = Translator.toEbayQuery(title, category, prefs.claudeApiKey)
-                runOnUiThread { if (requested == currentCode) { englishTitle = en; current?.let { renderLinks(it) } } }
-                (if (by == "未翻訳") "英題：翻訳できず（${Translator.lastError ?: "-"}）\n" else "英題（$by）「$en」\n") + line("英題検索", EbayClient.searchByKeyword(id, secret, en))
+            val bmp = BitmapFactory.decodeByteArray(image, 0, image.size)
+            runOnUiThread {
+                if (requested == currentCode && bmp != null) {
+                    ivProduct.setImageBitmap(bmp)
+                    ivProduct.visibility = View.VISIBLE
+                }
+            }
+            if (id.isBlank() || secret.isBlank()) {
+                runOnUiThread { if (requested == currentCode) tvEbay.text = "eBay画像検索：設定でApp ID/Cert IDを入れてください" }
+                return@Thread
+            }
+            runOnUiThread { if (requested == currentCode) tvEbay.text = "eBay画像検索：検索中…" }
+            val text = try {
+                val cat = EbayClient.categoryFor(res.category)
+                var s = EbayClient.searchByImage(id, secret, image, cat)
+                if (s.count == 0 && cat != null) s = EbayClient.searchByImage(id, secret, image, null)
+                if (s.count == 0) "eBay画像検索（出品中）：該当なし"
+                else {
+                    val rate = prefs.usdJpy
+                    fun yen(usd: Double?) = usd?.let { "$%.2f（約%,d円）".format(it, (it * rate).toInt()) } ?: "-"
+                    val tops = s.topTitles.joinToString("\n") { "　・" + it.take(60) }
+                    "eBay画像検索（出品中 ${s.total}件）\n最安 ${yen(s.minUsd)}\n中央値 ${yen(s.medianUsd)}\n似ている出品:\n$tops"
+                }
             } catch (e: Exception) {
-                "英題検索：取得失敗 ${e.message}"
+                "eBay画像検索：失敗 ${e.message}"
             }
-            runOnUiThread { if (requested == currentCode) tvEbay.text = "eBay（出品中）\n$byCode\n$byTitle" }
+            runOnUiThread { if (requested == currentCode) tvEbay.text = text }
         }.start()
     }
 
     // ---------- 表示 ----------
 
     private fun clearResult() {
+        ivProduct.setImageDrawable(null)
+        ivProduct.visibility = View.GONE
         tvTitle.text = ""
         tvMeta.text = ""
         tvVerdict.visibility = View.GONE
