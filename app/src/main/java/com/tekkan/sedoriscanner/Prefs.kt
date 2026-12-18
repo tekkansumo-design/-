@@ -21,6 +21,7 @@ class Prefs(ctx: Context) {
     val closingFee get() = getD("closingFee", "80").toInt()
     val fbaFee get() = getD("fbaFee", "290").toInt()
     val inboundCost get() = getD("inboundCost", "50").toInt()
+    val markProfit get() = getD("markProfit", "2000").toInt()
     val minProfit get() = getD("minProfit", "300").toInt()
     val minRoi get() = getD("minRoi", "20")
     val usdJpy get() = getD("usdJpy", "150")
@@ -37,7 +38,8 @@ class Prefs(ctx: Context) {
             Field("closingFee", "カテゴリー成約料（円・本/CD/DVD等）", "80"),
             Field("fbaFee", "FBA配送代行手数料（円）", "290"),
             Field("inboundCost", "納品送料など1点あたり経費（円）", "50"),
-            Field("minProfit", "OK判定の最低利益（円）", "300"),
+            Field("markProfit", "★を付ける利益（円以上）", "2000"),
+            Field("minProfit", "仕入れ上限の計算に使う最低利益（円）", "300"),
             Field("minRoi", "OK判定の最低ROI（%）", "20"),
             Field("usdJpy", "ドル円レート", "150"),
             Field("ebayClientId", "eBay App ID（Client ID）", "", numeric = false),

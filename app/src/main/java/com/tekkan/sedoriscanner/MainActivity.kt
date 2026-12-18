@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
+import android.text.TextUtils
+import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.webkit.WebView
@@ -21,7 +23,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.switchmaterial.SwitchMaterial
@@ -30,6 +31,8 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import java.net.URL
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
@@ -44,60 +47,68 @@ class MainActivity : AppCompatActivity() {
     private lateinit var swShowNew: SwitchMaterial
     private lateinit var progress: ProgressBar
     private lateinit var tvStatus: TextView
-    private lateinit var tvTitle: TextView
-    private lateinit var ivProduct: ImageView
-    private lateinit var tvMeta: TextView
-    private lateinit var tvVerdict: TextView
-    private lateinit var tvProfit: TextView
-    private lateinit var tvOffers: TextView
-    private lateinit var tvEbay: TextView
-    private lateinit var linkGroup: ChipGroup
+    private lateinit var tvCount: TextView
+    private lateinit var listBox: LinearLayout
 
-    private var current: MnResult? = null
-    private var currentCode: String = ""
-    private var forceDetail = false // NG時に判定をタップして一時表示
+    private lateinit var items: MutableList<ScanItem>
+    private var busy = false
+
+    // 詳細を開いたときの取得結果（同じ商品を開き直してもAPIを再度呼ばない）
+    private val ebayCache = HashMap<String, String>()
+    private val englishCache = HashMap<String, String>()
+    private val imageCache = HashMap<String, ByteArray>()
+
+    private val timeFmt = SimpleDateFormat("M/d HH:mm", Locale.JAPAN)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         prefs = Prefs(this)
         scraper = MnScraper(findViewById<WebView>(R.id.hiddenWebView))
+        items = ItemStore.load(this)
 
         etCode = findViewById(R.id.etCode)
         etCost = findViewById(R.id.etCost)
         rgCondition = findViewById(R.id.rgCondition)
         rbNew = findViewById(R.id.rbNew)
         swShowNew = findViewById(R.id.swShowNew)
+        progress = findViewById(R.id.progress)
+        tvStatus = findViewById(R.id.tvStatus)
+        tvCount = findViewById(R.id.tvCount)
+        listBox = findViewById(R.id.listBox)
+
         swShowNew.isChecked = prefs.showNew
         applyShowNew()
         swShowNew.setOnCheckedChangeListener { _, checked ->
             prefs.showNew = checked
             applyShowNew()
-            renderResult()
         }
-        progress = findViewById(R.id.progress)
-        tvStatus = findViewById(R.id.tvStatus)
-        tvTitle = findViewById(R.id.tvTitle)
-        ivProduct = findViewById(R.id.ivProduct)
-        tvMeta = findViewById(R.id.tvMeta)
-        tvVerdict = findViewById(R.id.tvVerdict)
-        tvProfit = findViewById(R.id.tvProfit)
-        tvOffers = findViewById(R.id.tvOffers)
-        tvEbay = findViewById(R.id.tvEbay)
-        linkGroup = findViewById(R.id.linkGroup)
 
         findViewById<Button>(R.id.btnScan).setOnClickListener { scan() }
         findViewById<Button>(R.id.btnSearch).setOnClickListener { search(etCode.text.toString()) }
         findViewById<Button>(R.id.btnSettings).setOnClickListener { showSettings() }
+        findViewById<Button>(R.id.btnClear).setOnClickListener { confirmClear() }
         etCode.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_SEARCH) { search(etCode.text.toString()); true } else false
         }
-        etCost.doAfterTextChanged { forceDetail = false; renderProfit() }
-        tvVerdict.setOnClickListener { forceDetail = !forceDetail; renderProfit() }
-        rgCondition.setOnCheckedChangeListener { _, _ -> renderResult() }
+
+        renderList()
     }
 
-    // ---------- スキャン ----------
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun isUsed() = !swShowNew.isChecked || rgCondition.checkedRadioButtonId == R.id.rbUsed
+
+    private fun applyShowNew() {
+        if (swShowNew.isChecked) {
+            rbNew.visibility = View.VISIBLE
+        } else {
+            rbNew.visibility = View.GONE
+            rgCondition.check(R.id.rbUsed)
+        }
+    }
+
+    // ---------- スキャン → リストに追加 ----------
 
     private fun scan() {
         val options = GmsBarcodeScannerOptions.Builder()
@@ -107,7 +118,6 @@ class MainActivity : AppCompatActivity() {
         GmsBarcodeScanning.getClient(this, options).startScan()
             .addOnSuccessListener { barcode ->
                 val raw = barcode.rawValue ?: return@addOnSuccessListener
-                // 書籍の2段目バーコード（191/192始まり）は無視
                 if (raw.startsWith("191") || raw.startsWith("192")) {
                     toast("上段（978/979）のバーコードを読んでください")
                     return@addOnSuccessListener
@@ -118,129 +128,158 @@ class MainActivity : AppCompatActivity() {
             .addOnFailureListener { toast("スキャン失敗: ${it.message}") }
     }
 
-    // ---------- 検索 ----------
-
     private fun search(input: String) {
         val code = input.trim().uppercase(Locale.ROOT)
         if (!Regex("^(\\d{8}|\\d{12,13}|[A-Z0-9]{10})$").matches(code)) {
             toast("JAN（8/13桁）かASIN（10桁）を入力してください")
             return
         }
-        currentCode = code
-        current = null
-        forceDetail = false
-        englishTitle = null
-        clearResult()
+        if (busy) { toast("前の商品を取得中です"); return }
+        busy = true
+        val cost = etCost.text.toString().toIntOrNull()
+        val used = isUsed()
         progress.visibility = View.VISIBLE
-        tvStatus.text = "モノサーチから取得中… $code"
+        tvStatus.text = "取得中… $code"
         scraper.fetch(code) { result ->
+            busy = false
             progress.visibility = View.GONE
             result.onSuccess { text ->
                 val res = MnParser.parse(text)
-                current = res
-                tvStatus.text = if (res.complete) "取得完了" else "一部のショップが未取得（タイムアウト）"
-                renderResult()
-                fetchEbay(res)
+                val item = ScanItem(code, res, used, cost, System.currentTimeMillis())
+                items.removeAll { it.code == code }
+                items.add(0, item)
+                ItemStore.save(this, items)
+                renderList()
+                val p = ProfitCalc.calc(res, used, cost, prefs)
+                val mark = if (p != null && p.profit >= prefs.markProfit) "★ " else ""
+                tvStatus.text = "${mark}追加：${res.title.take(30)}" +
+                    (p?.let { "  利益 %,d円".format(it.profit) } ?: "  価格データなし")
+                etCost.setText("") // 次の商品用に仕入れ値をクリア
             }.onFailure {
-                tvStatus.text = "エラー: ${it.message}"
-                renderLinks(null)
+                tvStatus.text = "エラー: ${it.message}（$code）"
             }
         }
     }
 
-    private var englishTitle: String? = null
+    // ---------- リスト表示 ----------
 
-    private fun fetchEbay(res: MnResult) {
-        val id = prefs.ebayClientId
-        val secret = prefs.ebayClientSecret
-        val requested = currentCode
-        englishTitle = null
-
-        // 英題は「eBay売れた(英題)」リンク用に裏で作るだけ
-        Thread {
-            try {
-                val (en, by) = Translator.toEbayQuery(res.title, res.category, prefs.claudeApiKey)
-                if (by != "未翻訳") runOnUiThread {
-                    if (requested == currentCode) { englishTitle = en; current?.let { renderLinks(it) } }
-                }
-            } catch (_: Exception) { }
-        }.start()
-
-        val imgUrl = res.imageUrl
-        if (imgUrl == null) {
-            ivProduct.visibility = View.GONE
-            tvEbay.text = "eBay画像検索：モノサーチに商品画像がありません"
-            return
+    private fun renderList() {
+        listBox.removeAllViews()
+        var marked = 0
+        for (item in items) {
+            val p = ProfitCalc.calc(item.res, item.used, item.cost, prefs)
+            val isMarked = p != null && p.profit >= prefs.markProfit
+            if (isMarked) marked++
+            listBox.addView(buildRow(item, p, isMarked))
+            listBox.addView(View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1)
+                setBackgroundColor(Color.parseColor("#2C2C2C"))
+            })
         }
-        tvEbay.text = "eBay画像検索：画像を取得中…"
-        Thread {
-            val image = try {
-                URL(imgUrl).openStream().use { it.readBytes() }
-            } catch (e: Exception) {
-                runOnUiThread { if (requested == currentCode) tvEbay.text = "eBay画像検索：画像の取得に失敗 ${e.message}" }
-                return@Thread
-            }
-            val bmp = BitmapFactory.decodeByteArray(image, 0, image.size)
-            runOnUiThread {
-                if (requested == currentCode && bmp != null) {
-                    ivProduct.setImageBitmap(bmp)
-                    ivProduct.visibility = View.VISIBLE
-                }
-            }
-            if (id.isBlank() || secret.isBlank()) {
-                runOnUiThread { if (requested == currentCode) tvEbay.text = "eBay画像検索：設定でApp ID/Cert IDを入れてください" }
-                return@Thread
-            }
-            runOnUiThread { if (requested == currentCode) tvEbay.text = "eBay画像検索：検索中…" }
-            val text = try {
-                val cat = EbayClient.categoryFor(res.category)
-                var s = EbayClient.searchByImage(id, secret, image, cat)
-                if (s.count == 0 && cat != null) s = EbayClient.searchByImage(id, secret, image, null)
-                if (s.count == 0) "eBay画像検索（出品中）：該当なし"
-                else {
-                    val rate = prefs.usdJpy
-                    fun yen(usd: Double?) = usd?.let { "$%.2f（約%,d円）".format(it, (it * rate).toInt()) } ?: "-"
-                    val tops = s.topTitles.joinToString("\n") { "　・" + it.take(60) }
-                    "eBay画像検索（出品中 ${s.total}件）\n最安 ${yen(s.minUsd)}\n中央値 ${yen(s.medianUsd)}\n似ている出品:\n$tops"
-                }
-            } catch (e: Exception) {
-                "eBay画像検索：失敗 ${e.message}"
-            }
-            runOnUiThread { if (requested == currentCode) tvEbay.text = text }
-        }.start()
+        tvCount.text = "リスト ${items.size}件　★ ${marked}件"
     }
 
-    // ---------- 表示 ----------
-
-    private fun clearResult() {
-        ivProduct.setImageDrawable(null)
-        ivProduct.visibility = View.GONE
-        tvTitle.text = ""
-        tvMeta.text = ""
-        tvVerdict.visibility = View.GONE
-        tvProfit.text = ""
-        tvOffers.text = ""
-        tvEbay.text = ""
-        linkGroup.removeAllViews()
-    }
-
-    private fun isUsed() = !swShowNew.isChecked || rgCondition.checkedRadioButtonId == R.id.rbUsed
-
-    /** 新品OFFなら「新品」ラジオを隠して中古に固定 */
-    private fun applyShowNew() {
-        if (swShowNew.isChecked) {
-            rbNew.visibility = View.VISIBLE
-        } else {
-            rbNew.visibility = View.GONE
-            rgCondition.check(R.id.rbUsed)
+    private fun buildRow(item: ScanItem, p: Profit?, isMarked: Boolean): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
         }
+        val mark = TextView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(44))
+            gravity = Gravity.CENTER
+            textSize = 26f
+            if (isMarked) {
+                text = "★"
+                setTextColor(Color.parseColor("#EF9F27"))
+                setOnClickListener { showDetail(item) }
+            }
+        }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        col.addView(TextView(this).apply {
+            text = item.res.title.ifBlank { item.code }
+            textSize = 14f
+            setTextColor(Color.parseColor("#E8E8E8"))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        val cond = if (item.used) "中古" else "新品"
+        val profitText = p?.let { "売値 %,d円 / 利益 %,d円".format(it.sell, it.profit) } ?: "価格データなし"
+        val costText = item.cost?.let { " / 仕入 %,d円".format(it) } ?: ""
+        col.addView(TextView(this).apply {
+            text = "$cond  $profitText$costText  ${timeFmt.format(Date(item.time))}"
+            textSize = 12f
+            setTextColor(if (isMarked) Color.parseColor("#FAC775") else Color.parseColor("#878787"))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        row.addView(mark)
+        row.addView(col)
+        return row
     }
 
-    private fun renderResult() {
-        val res = current ?: return
-        tvTitle.text = res.title
+    private fun confirmClear() {
+        if (items.isEmpty()) { toast("リストは空です"); return }
+        AlertDialog.Builder(this)
+            .setTitle("リストクリア")
+            .setMessage("リストの ${items.size} 件をすべて消します。元に戻せません。")
+            .setPositiveButton("消す") { _, _ ->
+                items.clear()
+                ItemStore.save(this, items)
+                ebayCache.clear(); englishCache.clear(); imageCache.clear()
+                renderList()
+                tvStatus.text = "リストをクリアしました"
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    // ---------- 詳細（★をタップ） ----------
+
+    private fun showDetail(item: ScanItem) {
+        val res = item.res
+        val pad = dp(16)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
+        fun tv(text: String, size: Float = 13f, color: String = "#D1D1D1", bold: Boolean = false) =
+            TextView(this).apply {
+                this.text = text
+                textSize = size
+                setTextColor(Color.parseColor(color))
+                if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setPadding(0, dp(4), 0, 0)
+            }
+
+        val iv = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(120), dp(120))
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
+        }
+        box.addView(iv)
+        box.addView(tv(res.title, 16f, "#FFFFFF", true))
         val rank = res.rank?.let { "%,d位".format(it) } ?: "取得不可（Keepaで確認）"
-        tvMeta.text = "JAN ${res.jan ?: "-"} / ASIN ${res.asin ?: "-"}\nランキング：$rank"
+        box.addView(tv("JAN ${res.jan ?: "-"} / ASIN ${res.asin ?: "-"}\nランキング：$rank", 12f, "#B3B3B3"))
+
+        ProfitCalc.calc(res, item.used, item.cost, prefs)?.let { p ->
+            box.addView(TextView(this).apply {
+                text = "利益 %,d円".format(p.profit)
+                textSize = 22f
+                setTextColor(Color.parseColor("#C0DD97"))
+                setBackgroundColor(Color.parseColor("#27500A"))
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+            })
+            val roi = p.roi?.let { "  ROI %.0f%%".format(it) } ?: ""
+            val cost = item.cost?.let { "%,d円".format(it) } ?: "未入力（0円で計算）"
+            box.addView(tv("売値 %,d円（%s） − 手数料等 %,d円 − 仕入 %s%s".format(p.sell, p.source, p.fees, cost, roi), 12f, "#B3B3B3"))
+        }
 
         val sb = StringBuilder()
         fun block(label: String, list: List<ShopOffer>) {
@@ -251,76 +290,112 @@ class MainActivity : AppCompatActivity() {
                 sb.append(String.format("  %-10s %7s円  出品%s\n", it.site.take(10), "%,d".format(it.price), sellers))
             }
         }
-        when {
-            !swShowNew.isChecked -> block("中古", res.usedOffers)
-            isUsed() -> { block("中古", res.usedOffers); sb.append("\n"); block("新品", res.newOffers) }
-            else -> { block("新品", res.newOffers); sb.append("\n"); block("中古", res.usedOffers) }
-        }
-        tvOffers.text = sb.toString()
+        block("中古", res.usedOffers)
+        if (swShowNew.isChecked) { sb.append("\n"); block("新品", res.newOffers) }
+        box.addView(tv(sb.toString().trimEnd(), 12f).apply {
+            typeface = android.graphics.Typeface.MONOSPACE
+            setBackgroundColor(Color.parseColor("#1E1E1E"))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        })
 
-        renderProfit()
-        renderLinks(res)
+        val tvEbay = tv("eBay画像検索：準備中…", 13f)
+        box.addView(tvEbay)
+        val chips = ChipGroup(this)
+        box.addView(chips)
+        renderLinks(chips, item)
+
+        val dialog = AlertDialog.Builder(this)
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("閉じる", null)
+            .show()
+
+        loadEbay(item, tvEbay, iv) { dialog.isShowing }
+        loadEnglish(item) { if (dialog.isShowing) renderLinks(chips, item) }
     }
 
-    private fun renderProfit() {
-        val res = current ?: return
-        val cost = etCost.text.toString().toIntOrNull()
-        val p = ProfitCalc.calc(res, isUsed(), cost, prefs)
-        val showDetail = p == null || !p.hasCost || p.ok || forceDetail
-        tvOffers.visibility = if (showDetail) View.VISIBLE else View.GONE
-        if (p == null) {
-            tvVerdict.visibility = View.VISIBLE
-            tvVerdict.text = "価格データなし"
-            tvVerdict.setBackgroundColor(Color.parseColor("#444444"))
-            tvProfit.text = ""
-            return
-        }
-        tvVerdict.visibility = View.VISIBLE
-        when {
-            !p.hasCost -> {
-                tvVerdict.text = "仕入れ上限 %,d円".format(p.sell - p.fees - prefs.minProfit)
-                tvVerdict.setBackgroundColor(Color.parseColor("#2C2C2C"))
-            }
-            p.ok -> {
-                tvVerdict.text = "OK  利益 %,d円".format(p.profit)
-                tvVerdict.setBackgroundColor(Color.parseColor("#27500A"))
-            }
-            else -> {
-                tvVerdict.text = "NG  利益 %,d円".format(p.profit) +
-                    if (forceDetail) "\n（タップで詳細を隠す）" else "\n（タップで詳細）"
-                tvVerdict.setBackgroundColor(Color.parseColor("#791F1F"))
-            }
-        }
-        val roi = p.roi?.let { "  ROI %.0f%%".format(it) } ?: ""
-        tvProfit.text = "売値 %,d円（%s） − 手数料等 %,d円%s".format(p.sell, p.source, p.fees, roi)
-    }
-
-    private fun renderLinks(res: MnResult?) {
-        linkGroup.removeAllViews()
-        val code = res?.jan ?: currentCode
-        val kw = enc((res?.title ?: code).take(40))
+    private fun renderLinks(chips: ChipGroup, item: ScanItem) {
+        chips.removeAllViews()
+        val res = item.res
+        val code = res.jan ?: item.code
+        val kw = enc(res.title.take(40))
         val links = mutableListOf(
-            "モノサーチ" to "https://mnsearch.com/item?kwd=${enc(currentCode)}",
+            "モノサーチ" to "https://mnsearch.com/item?kwd=${enc(item.code)}",
             "eBay売れた" to "https://www.ebay.com/sch/i.html?_nkw=${enc(code)}&LH_Sold=1&LH_Complete=1",
             "メルカリ売切" to "https://jp.mercari.com/search?keyword=$kw&status=sold_out",
             "ヤフオク落札" to "https://auctions.yahoo.co.jp/closedsearch/closedsearch?p=$kw",
         )
-        res?.asin?.let { links.add(1, "Keepa" to "https://keepa.com/#!product/5-$it") }
-        englishTitle?.let {
+        res.asin?.let { links.add(1, "Keepa" to "https://keepa.com/#!product/5-$it") }
+        englishCache[item.code]?.let {
             links.add(3, "eBay売れた(英題)" to "https://www.ebay.com/sch/i.html?_nkw=${enc(it)}&LH_Sold=1&LH_Complete=1")
         }
         links.forEach { (label, url) ->
-            linkGroup.addView(Chip(this).apply {
+            chips.addView(Chip(this).apply {
                 text = label
                 setOnClickListener { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
             })
         }
     }
 
+    private fun loadEnglish(item: ScanItem, onDone: () -> Unit) {
+        if (englishCache.containsKey(item.code)) return
+        Thread {
+            try {
+                val (en, by) = Translator.toEbayQuery(item.res.title, item.res.category, prefs.claudeApiKey)
+                if (by != "未翻訳") runOnUiThread { englishCache[item.code] = en; onDone() }
+            } catch (_: Exception) { }
+        }.start()
+    }
+
+    private fun loadEbay(item: ScanItem, tvEbay: TextView, iv: ImageView, alive: () -> Boolean) {
+        val res = item.res
+        fun show(text: String) = runOnUiThread { if (alive()) tvEbay.text = text }
+        imageCache[item.code]?.let { bytes ->
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { iv.setImageBitmap(it); iv.visibility = View.VISIBLE }
+        }
+        ebayCache[item.code]?.let { tvEbay.text = it; return }
+
+        val imgUrl = res.imageUrl
+        if (imgUrl == null) { tvEbay.text = "eBay画像検索：商品画像がありません"; return }
+        val id = prefs.ebayClientId
+        val secret = prefs.ebayClientSecret
+        Thread {
+            val image = imageCache[item.code] ?: try {
+                URL(imgUrl).openStream().use { it.readBytes() }.also { imageCache[item.code] = it }
+            } catch (e: Exception) {
+                show("eBay画像検索：画像の取得に失敗 ${e.message}")
+                return@Thread
+            }
+            BitmapFactory.decodeByteArray(image, 0, image.size)?.let { bmp ->
+                runOnUiThread { if (alive()) { iv.setImageBitmap(bmp); iv.visibility = View.VISIBLE } }
+            }
+            if (id.isBlank() || secret.isBlank()) {
+                show("eBay画像検索：設定でApp ID/Cert IDを入れてください")
+                return@Thread
+            }
+            show("eBay画像検索：検索中…")
+            val text = try {
+                val cat = EbayClient.categoryFor(res.category)
+                var s = EbayClient.searchByImage(id, secret, image, cat)
+                if (s.count == 0 && cat != null) s = EbayClient.searchByImage(id, secret, image, null)
+                if (s.count == 0) "eBay画像検索（出品中）：該当なし"
+                else {
+                    val rate = prefs.usdJpy
+                    fun yen(usd: Double?) = usd?.let { "$%.2f（約%,d円）".format(it, (it * rate).toInt()) } ?: "-"
+                    val tops = s.topTitles.joinToString("\n") { "　・" + it.take(60) }
+                    "eBay画像検索（出品中 ${s.total}件）\n最安 ${yen(s.minUsd)}\n中央値 ${yen(s.medianUsd)}\n似ている出品:\n$tops"
+                        .also { ebayCache[item.code] = it }
+                }
+            } catch (e: Exception) {
+                "eBay画像検索：失敗 ${e.message}"
+            }
+            show(text)
+        }.start()
+    }
+
     // ---------- 設定 ----------
 
     private fun showSettings() {
-        val pad = (16 * resources.displayMetrics.density).toInt()
+        val pad = dp(16)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad / 2, pad, 0)
@@ -343,7 +418,7 @@ class MainActivity : AppCompatActivity() {
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("保存") { _, _ ->
                 edits.forEach { (f, e) -> prefs.put(f.key, e.text.toString().trim()) }
-                renderProfit()
+                renderList() // 手数料や★の基準が変わったら付け直す
             }
             .setNegativeButton("キャンセル", null)
             .show()
