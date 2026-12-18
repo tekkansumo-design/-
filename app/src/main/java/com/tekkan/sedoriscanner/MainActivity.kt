@@ -124,6 +124,7 @@ class MainActivity : AppCompatActivity() {
         currentCode = code
         current = null
         forceDetail = false
+        englishTitle = null
         clearResult()
         progress.visibility = View.VISIBLE
         tvStatus.text = "モノサーチから取得中… $code"
@@ -134,7 +135,7 @@ class MainActivity : AppCompatActivity() {
                 current = res
                 tvStatus.text = if (res.complete) "取得完了" else "一部のショップが未取得（タイムアウト）"
                 renderResult()
-                fetchEbay(res.jan ?: code)
+                fetchEbay(res.jan ?: code, res.title)
             }.onFailure {
                 tvStatus.text = "エラー: ${it.message}"
                 renderLinks(null)
@@ -142,28 +143,52 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun fetchEbay(code: String) {
+    private var englishTitle: String? = null
+
+    private fun fetchEbay(code: String, title: String) {
         val id = prefs.ebayClientId
         val secret = prefs.ebayClientSecret
+        val requested = currentCode
+        englishTitle = null
         if (id.isBlank() || secret.isBlank()) {
             tvEbay.text = "eBay：設定でApp ID/Cert IDを入れると出品中の相場を表示します"
+            Thread {
+                try {
+                    val en = Translator.toEnglish(Translator.cleanForSearch(title))
+                    runOnUiThread {
+                        if (requested == currentCode) {
+                            englishTitle = en
+                            tvEbay.text = "英題「$en」\n" + tvEbay.text
+                            current?.let { renderLinks(it) }
+                        }
+                    }
+                } catch (_: Exception) { }
+            }.start()
             return
         }
         tvEbay.text = "eBay：取得中…"
-        val requested = currentCode
         Thread {
-            val text = try {
-                val s = EbayClient.search(id, secret, code)
-                if (s.count == 0) "eBay（出品中）：該当なし"
-                else {
-                    val rate = prefs.usdJpy
-                    fun yen(usd: Double?) = usd?.let { "$%.2f（約%,d円）".format(it, (it * rate).toInt()) } ?: "-"
-                    "eBay（出品中 ${s.total}件）\n最安 ${yen(s.minUsd)}\n中央値 ${yen(s.medianUsd)}"
-                }
+            val rate = prefs.usdJpy
+            fun yen(usd: Double?) = usd?.let { "$%.2f（約%,d円）".format(it, (it * rate).toInt()) } ?: "-"
+            fun line(label: String, s: EbaySummary) =
+                if (s.count == 0) "$label：該当なし"
+                else "$label ${s.total}件\n　最安 ${yen(s.minUsd)}\n　中央値 ${yen(s.medianUsd)}"
+
+            val byCode = try {
+                line("JAN検索", EbayClient.searchByCode(id, secret, code))
             } catch (e: Exception) {
-                "eBay：取得失敗 ${e.message}"
+                "JAN検索：取得失敗 ${e.message}"
             }
-            runOnUiThread { if (requested == currentCode) tvEbay.text = text }
+            runOnUiThread { if (requested == currentCode) tvEbay.text = "eBay（出品中）\n$byCode\n英題検索：翻訳中…" }
+
+            val byTitle = try {
+                val en = Translator.toEnglish(Translator.cleanForSearch(title))
+                runOnUiThread { if (requested == currentCode) { englishTitle = en; current?.let { renderLinks(it) } } }
+                "英題「$en」\n" + line("英題検索", EbayClient.searchByKeyword(id, secret, en))
+            } catch (e: Exception) {
+                "英題検索：取得失敗 ${e.message}"
+            }
+            runOnUiThread { if (requested == currentCode) tvEbay.text = "eBay（出品中）\n$byCode\n$byTitle" }
         }.start()
     }
 
@@ -261,6 +286,9 @@ class MainActivity : AppCompatActivity() {
             "ヤフオク落札" to "https://auctions.yahoo.co.jp/closedsearch/closedsearch?p=$kw",
         )
         res?.asin?.let { links.add(1, "Keepa" to "https://keepa.com/#!product/5-$it") }
+        englishTitle?.let {
+            links.add(3, "eBay売れた(英題)" to "https://www.ebay.com/sch/i.html?_nkw=${enc(it)}&LH_Sold=1&LH_Complete=1")
+        }
         links.forEach { (label, url) ->
             linkGroup.addView(Chip(this).apply {
                 text = label

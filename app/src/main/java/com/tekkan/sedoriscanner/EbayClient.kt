@@ -35,11 +35,23 @@ object EbayClient {
         return t
     }
 
-    fun search(id: String, secret: String, code: String): EbaySummary {
+    private const val BASE = "https://api.ebay.com/buy/browse/v1/item_summary/search?limit=50&"
+
+    /** JANコード検索（gtin → 見つからなければキーワードとしてJAN） */
+    fun searchByCode(id: String, secret: String, code: String): EbaySummary {
         val t = getToken(id, secret)
-        val base = "https://api.ebay.com/buy/browse/v1/item_summary/search?limit=50&"
-        var j = get(base + "gtin=" + enc(code), t)
-        if (j.optInt("total", 0) == 0) j = get(base + "q=" + enc(code), t)
+        var j = get(BASE + "gtin=" + enc(code), t)
+        if (j.optInt("total", 0) == 0) j = get(BASE + "q=" + enc(code), t)
+        return summarize(j)
+    }
+
+    /** 英語タイトルのキーワード検索 */
+    fun searchByKeyword(id: String, secret: String, keyword: String): EbaySummary {
+        val t = getToken(id, secret)
+        return summarize(get(BASE + "q=" + enc(keyword), t))
+    }
+
+    private fun summarize(j: JSONObject): EbaySummary {
         val arr = j.optJSONArray("itemSummaries")
         val prices = mutableListOf<Double>()
         if (arr != null) {
