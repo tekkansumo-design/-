@@ -198,6 +198,8 @@ class MainActivity : AppCompatActivity() {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            isClickable = true
+            setOnClickListener { showDetail(item) } // タイトル部分のタップで全商品の詳細
         }
         col.addView(TextView(this).apply {
             text = item.res.title.ifBlank { item.code }
@@ -266,11 +268,13 @@ class MainActivity : AppCompatActivity() {
         box.addView(tv("JAN ${res.jan ?: "-"} / ASIN ${res.asin ?: "-"}\nランキング：$rank", 12f, "#B3B3B3"))
 
         ProfitCalc.calc(res, item.used, item.cost, prefs)?.let { p ->
+            val good = p.profit >= prefs.markProfit
+            val plus = p.profit > 0
             box.addView(TextView(this).apply {
-                text = "利益 %,d円".format(p.profit)
+                text = (if (good) "★ " else "") + "利益 %,d円".format(p.profit)
                 textSize = 22f
-                setTextColor(Color.parseColor("#C0DD97"))
-                setBackgroundColor(Color.parseColor("#27500A"))
+                setTextColor(Color.parseColor(when { good -> "#C0DD97"; plus -> "#E8E8E8"; else -> "#F7C1C1" }))
+                setBackgroundColor(Color.parseColor(when { good -> "#27500A"; plus -> "#2C2C2C"; else -> "#791F1F" }))
                 gravity = Gravity.CENTER
                 setPadding(dp(8), dp(8), dp(8), dp(8))
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
