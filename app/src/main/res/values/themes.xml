@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 常に黒基調（端末のライト/ダーク設定に関係なく） -->
+    <style name="Theme.SedoriScanner" parent="Theme.MaterialComponents">
+        <item name="colorPrimary">#378ADD</item>
+        <item name="colorPrimaryVariant">#185FA5</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSecondary">#85B7EB</item>
+        <item name="colorOnSecondary">#121212</item>
+        <item name="android:colorBackground">#121212</item>
+        <item name="colorSurface">#1E1E1E</item>
+        <item name="colorOnSurface">#E8E8E8</item>
+        <item name="android:windowBackground">#121212</item>
+        <item name="android:statusBarColor">#121212</item>
+        <item name="android:navigationBarColor">#121212</item>
+        <item name="android:textColorPrimary">#E8E8E8</item>
+        <item name="android:textColorSecondary">#B3B3B3</item>
+    </style>
+</resources>
