@@ -42,7 +42,7 @@ class Prefs(ctx: Context) {
             Field("usdJpy", "ドル円レート", "150"),
             Field("ebayClientId", "eBay App ID（Client ID）", "", numeric = false),
             Field("ebayClientSecret", "eBay Cert ID（Client Secret）", "", numeric = false, secret = true),
-            Field("claudeApiKey", "Claude APIキー（英題作成用・空欄ならGoogle翻訳）", "", numeric = false, secret = true)
+            Field("claudeApiKey", "Claude APIキー（英題作成用・空欄なら無料の手段）", "", numeric = false, secret = true)
         )
     }
 }

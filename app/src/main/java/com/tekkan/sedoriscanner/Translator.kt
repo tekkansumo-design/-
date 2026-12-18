@@ -8,27 +8,77 @@ import java.net.URL
 import java.net.URLEncoder
 
 /**
- * 商品名 → eBay検索用の英語キーワード。
- * Claude APIキーがあれば Claude（CD・ゲーム・DVD・本・グッズ何でも可）、
- * なければ／失敗したら Google翻訳。
+ * 商品名 → eBay検索用の英語キーワード。公開されている無料APIだけを使う。
+ *  1. Wikipedia API：日本語記事の英語版題名（作品名・アーティスト名に強い）
+ *  2. MyMemory翻訳API：無料枠（1日あたりの上限あり）
+ * Claude APIキーが設定されているときだけ、最初にClaudeを使う（有料・任意）。
  */
 object Translator {
+    private const val UA = "SedoriScanner/0.1 (personal Android app)"
+    private val JP = Regex("[\\u3040-\\u30ff\\u3400-\\u9fff]")
     private val cache = HashMap<String, Pair<String, String>>()
+    @Volatile var lastError: String? = null
 
     fun toEbayQuery(title: String, category: String?, claudeKey: String): Pair<String, String> {
         val cacheKey = "$category|$title|${claudeKey.isNotBlank()}"
         cache[cacheKey]?.let { return it }
-        val result = if (claudeKey.isNotBlank()) {
+        lastError = null
+        if (claudeKey.isNotBlank()) {
             try {
-                claude(title, category, claudeKey) to "Claude"
-            } catch (e: Exception) {
-                google(cleanForSearch(title)) to "Google"
-            }
-        } else {
-            google(cleanForSearch(title)) to "Google"
+                val r = claude(title, category, claudeKey) to "Claude"
+                cache[cacheKey] = r
+                return r
+            } catch (e: Exception) { lastError = "Claude: ${e.message}" }
         }
-        cache[cacheKey] = result
-        return result
+        // 「作品名 - アーティスト」のように区切ってパーツごとに英語化
+        val parts = cleanForSearch(title).split(" - ", " / ", "／").map { it.trim() }.filter { it.isNotEmpty() }
+        val used = linkedSetOf<String>()
+        val out = parts.map { part ->
+            if (!JP.containsMatchIn(part)) return@map part
+            val (en, by) = translatePart(part)
+            if (by != null) used += by
+            en
+        }
+        val query = out.joinToString(" ").replace(Regex("\\s+"), " ").trim().take(80)
+        val r = query to (if (used.isEmpty()) "未翻訳" else used.joinToString("+"))
+        if (used.isNotEmpty()) cache[cacheKey] = r
+        return r
+    }
+
+    private fun translatePart(text: String): Pair<String, String?> {
+        val tries: List<Pair<String, () -> String?>> = listOf(
+            "Wikipedia" to { wikipedia(text) },
+            "MyMemory" to { myMemory(text) },
+        )
+        for ((name, f) in tries) {
+            try {
+                val r = f()?.trim()
+                if (!r.isNullOrBlank() && !JP.containsMatchIn(r)) return r to name
+            } catch (e: Exception) {
+                lastError = "$name: ${e.message}"
+            }
+        }
+        return text to null
+    }
+
+    private fun wikipedia(text: String): String? {
+        val url = "https://ja.wikipedia.org/w/api.php?action=query&format=json&redirects=1" +
+            "&prop=langlinks&lllang=en&titles=" + enc(text)
+        val pages = JSONObject(httpGet(url)).optJSONObject("query")?.optJSONObject("pages") ?: return null
+        val it = pages.keys()
+        while (it.hasNext()) {
+            val links = pages.getJSONObject(it.next()).optJSONArray("langlinks") ?: continue
+            val en = links.optJSONObject(0)?.optString("*") ?: continue
+            return en.replace(Regex("\\s*\\([^)]*\\)$"), "") // 「(album)」などを外す
+        }
+        return null
+    }
+
+    private fun myMemory(text: String): String? {
+        val url = "https://api.mymemory.translated.net/get?langpair=ja%7Cen&q=" + enc(text)
+        val t = JSONObject(httpGet(url)).optJSONObject("responseData")?.optString("translatedText")
+        if (t == null || t.contains("MYMEMORY WARNING", true)) throw IOException("無料枠の上限")
+        return t
     }
 
     private fun claude(title: String, category: String?, key: String): String {
@@ -56,28 +106,29 @@ object Translator {
         conn.setRequestProperty("anthropic-version", "2023-06-01")
         conn.setRequestProperty("content-type", "application/json")
         conn.outputStream.use { it.write(body.toString().toByteArray()) }
-        val code = conn.responseCode
-        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
-            ?.bufferedReader()?.use { it.readText() } ?: ""
-        if (code !in 200..299) throw IOException("Claude HTTP $code")
-        val out = JSONObject(text).getJSONArray("content").getJSONObject(0).getString("text")
+        val out = JSONObject(readBody(conn)).getJSONArray("content").getJSONObject(0).getString("text")
             .lines().first().trim().trim('"', '「', '」')
         if (out.isBlank()) throw IOException("empty")
         return out.take(80)
     }
 
-    private fun google(text: String): String {
-        val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=ja&tl=en&dt=t&q=" +
-            URLEncoder.encode(text, "UTF-8")
+    private fun httpGet(url: String): String {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 8_000
         conn.readTimeout = 8_000
-        val body = conn.inputStream.bufferedReader().use { it.readText() }
-        val parts = JSONArray(body).getJSONArray(0)
-        val sb = StringBuilder()
-        for (i in 0 until parts.length()) sb.append(parts.getJSONArray(i).optString(0))
-        return sb.toString().trim()
+        conn.setRequestProperty("User-Agent", UA)
+        return readBody(conn)
     }
+
+    private fun readBody(c: HttpURLConnection): String {
+        val code = c.responseCode
+        val s = (if (code in 200..299) c.inputStream else c.errorStream)
+            ?.bufferedReader()?.use { it.readText() } ?: ""
+        if (code !in 200..299) throw IOException("HTTP $code")
+        return s
+    }
+
+    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     /** 括弧書き（初回限定盤など）を外して短くする */
     fun cleanForSearch(title: String): String =

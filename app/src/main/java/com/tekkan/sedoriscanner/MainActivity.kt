@@ -158,7 +158,7 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         if (requested == currentCode) {
                             englishTitle = en
-                            tvEbay.text = "英題（$by）「$en」\n" + tvEbay.text
+                            tvEbay.text = (if (by == "未翻訳") "英題：翻訳できませんでした（${Translator.lastError ?: "-"}）\n" else "英題（$by）「$en」\n") + tvEbay.text
                             current?.let { renderLinks(it) }
                         }
                     }
@@ -184,7 +184,7 @@ class MainActivity : AppCompatActivity() {
             val byTitle = try {
                 val (en, by) = Translator.toEbayQuery(title, category, prefs.claudeApiKey)
                 runOnUiThread { if (requested == currentCode) { englishTitle = en; current?.let { renderLinks(it) } } }
-                "英題（$by）「$en」\n" + line("英題検索", EbayClient.searchByKeyword(id, secret, en))
+                (if (by == "未翻訳") "英題：翻訳できず（${Translator.lastError ?: "-"}）\n" else "英題（$by）「$en」\n") + line("英題検索", EbayClient.searchByKeyword(id, secret, en))
             } catch (e: Exception) {
                 "英題検索：取得失敗 ${e.message}"
             }
