@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- 常に黒基調（端末のライト/ダーク設定に関係なく） -->
-    <style name="Theme.SedoriScanner" parent="Theme.MaterialComponents">
+    <style name="Theme.SedoriScanner" parent="Theme.MaterialComponents.NoActionBar">
         <item name="colorPrimary">#378ADD</item>
         <item name="colorPrimaryVariant">#185FA5</item>
         <item name="colorOnPrimary">#FFFFFF</item>

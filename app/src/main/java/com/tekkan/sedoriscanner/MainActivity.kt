@@ -12,6 +12,7 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.webkit.WebView
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -25,7 +26,6 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
-import com.google.android.material.switchmaterial.SwitchMaterial
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -44,7 +44,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etCost: EditText
     private lateinit var rgCondition: RadioGroup
     private lateinit var rbNew: RadioButton
-    private lateinit var swShowNew: SwitchMaterial
     private lateinit var progress: ProgressBar
     private lateinit var tvStatus: TextView
     private lateinit var tvCount: TextView
@@ -71,18 +70,12 @@ class MainActivity : AppCompatActivity() {
         etCost = findViewById(R.id.etCost)
         rgCondition = findViewById(R.id.rgCondition)
         rbNew = findViewById(R.id.rbNew)
-        swShowNew = findViewById(R.id.swShowNew)
         progress = findViewById(R.id.progress)
         tvStatus = findViewById(R.id.tvStatus)
         tvCount = findViewById(R.id.tvCount)
         listBox = findViewById(R.id.listBox)
 
-        swShowNew.isChecked = prefs.showNew
         applyShowNew()
-        swShowNew.setOnCheckedChangeListener { _, checked ->
-            prefs.showNew = checked
-            applyShowNew()
-        }
 
         findViewById<Button>(R.id.btnScan).setOnClickListener { scan() }
         findViewById<Button>(R.id.btnSearch).setOnClickListener { search(etCode.text.toString()) }
@@ -97,13 +90,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private fun isUsed() = !swShowNew.isChecked || rgCondition.checkedRadioButtonId == R.id.rbUsed
+    private fun isUsed() = !prefs.showNew || rgCondition.checkedRadioButtonId == R.id.rbUsed
 
+    /** 新品情報ONのときだけ 新品/中古 の選択を出す */
     private fun applyShowNew() {
-        if (swShowNew.isChecked) {
-            rbNew.visibility = View.VISIBLE
+        if (prefs.showNew) {
+            rgCondition.visibility = View.VISIBLE
         } else {
-            rbNew.visibility = View.GONE
+            rgCondition.visibility = View.GONE
             rgCondition.check(R.id.rbUsed)
         }
     }
@@ -142,7 +136,7 @@ class MainActivity : AppCompatActivity() {
         tvStatus.text = "取得中… $code"
         scraper.fetch(code) { result ->
             busy = false
-            progress.visibility = View.GONE
+            progress.visibility = View.INVISIBLE
             result.onSuccess { text ->
                 val res = MnParser.parse(text)
                 val item = ScanItem(code, res, used, cost, System.currentTimeMillis())
@@ -295,7 +289,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         block("中古", res.usedOffers)
-        if (swShowNew.isChecked) { sb.append("\n"); block("新品", res.newOffers) }
+        if (prefs.showNew) { sb.append("\n"); block("新品", res.newOffers) }
         box.addView(tv(sb.toString().trimEnd(), 12f).apply {
             typeface = android.graphics.Typeface.MONOSPACE
             setBackgroundColor(Color.parseColor("#1E1E1E"))
@@ -404,6 +398,11 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad / 2, pad, 0)
         }
+        val cbNew = CheckBox(this).apply {
+            text = "新品情報を表示"
+            isChecked = prefs.showNew
+        }
+        box.addView(cbNew)
         val edits = Prefs.FIELDS.map { f ->
             box.addView(TextView(this).apply { text = f.label })
             val e = EditText(this).apply {
@@ -422,6 +421,8 @@ class MainActivity : AppCompatActivity() {
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("保存") { _, _ ->
                 edits.forEach { (f, e) -> prefs.put(f.key, e.text.toString().trim()) }
+                prefs.showNew = cbNew.isChecked
+                applyShowNew()
                 renderList() // 手数料や★の基準が変わったら付け直す
             }
             .setNegativeButton("キャンセル", null)
