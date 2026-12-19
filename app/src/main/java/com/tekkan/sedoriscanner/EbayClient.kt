@@ -9,6 +9,7 @@ import java.net.URLEncoder
 
 data class EbaySummary(
     val total: Int, val count: Int, val minUsd: Double?, val medianUsd: Double?,
+    val p25Usd: Double? = null,
     val topTitles: List<String> = emptyList()
 )
 
@@ -98,7 +99,8 @@ object EbayClient {
         }
         prices.sort()
         val median = if (prices.isEmpty()) null else prices[prices.size / 2]
-        return EbaySummary(j.optInt("total", 0), prices.size, prices.firstOrNull(), median, titles)
+        val p25 = if (prices.isEmpty()) null else prices[prices.size / 4]
+        return EbaySummary(j.optInt("total", 0), prices.size, prices.firstOrNull(), median, p25, titles)
     }
 
     private fun get(url: String, token: String): JSONObject {

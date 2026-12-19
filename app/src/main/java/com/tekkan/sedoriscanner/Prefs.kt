@@ -17,13 +17,9 @@ class Prefs(ctx: Context) {
     private fun getD(key: String, def: String): Double = getS(key, def).toDoubleOrNull() ?: def.toDouble()
     fun put(key: String, v: String) = sp.edit().putString(key, v).apply()
 
-    val feeRate get() = getD("feeRate", "15")
-    val closingFee get() = getD("closingFee", "80").toInt()
-    val fbaFee get() = getD("fbaFee", "290").toInt()
-    val inboundCost get() = getD("inboundCost", "50").toInt()
+    val ebayFeeRate get() = getD("ebayFeeRate", "16")
+    val shipping get() = getD("shipping", "1500").toInt()
     val markProfit get() = getD("markProfit", "2000").toInt()
-    val minProfit get() = getD("minProfit", "300").toInt()
-    val minRoi get() = getD("minRoi", "20")
     val usdJpy get() = getD("usdJpy", "150")
     var showNew: Boolean
         get() = sp.getBoolean("showNew", false)
@@ -34,13 +30,9 @@ class Prefs(ctx: Context) {
 
     companion object {
         val FIELDS = listOf(
-            Field("feeRate", "販売手数料率（%）", "15"),
-            Field("closingFee", "カテゴリー成約料（円・本/CD/DVD等）", "80"),
-            Field("fbaFee", "FBA配送代行手数料（円）", "290"),
-            Field("inboundCost", "納品送料など1点あたり経費（円）", "50"),
             Field("markProfit", "★を付ける利益（円以上）", "2000"),
-            Field("minProfit", "仕入れ上限の計算に使う最低利益（円）", "300"),
-            Field("minRoi", "OK判定の最低ROI（%）", "20"),
+            Field("ebayFeeRate", "eBay手数料率（%・落札手数料＋海外手数料＋入金手数料など）", "16"),
+            Field("shipping", "海外送料（円・1件あたり）", "1500"),
             Field("usdJpy", "ドル円レート", "150"),
             Field("ebayClientId", "eBay App ID（Client ID）", "", numeric = false),
             Field("ebayClientSecret", "eBay Cert ID（Client Secret）", "", numeric = false, secret = true),

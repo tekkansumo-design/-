@@ -11,7 +11,9 @@ data class ScanItem(
     val res: MnResult,
     val used: Boolean,
     val cost: Int?,
-    val time: Long
+    val time: Long,
+    val ebay: EbaySummary? = null,   // eBay画像検索の結果
+    val ebayStatus: String? = null   // null=検索中 / "ok" / エラー内容
 )
 
 /** スキャンリストをアプリ内のファイルに保存・読込 */
@@ -61,7 +63,15 @@ object ItemStore {
             .put("rank", r.rank ?: JSONObject.NULL).put("category", r.category ?: JSONObject.NULL)
             .put("imageUrl", r.imageUrl ?: JSONObject.NULL).put("complete", r.complete)
             .put("newOffers", offersToJson(r.newOffers)).put("usedOffers", offersToJson(r.usedOffers))
+            .put("ebayStatus", i.ebayStatus ?: JSONObject.NULL)
+            .put("ebay", i.ebay?.let { e ->
+                JSONObject().put("total", e.total).put("count", e.count)
+                    .put("min", e.minUsd ?: JSONObject.NULL).put("median", e.medianUsd ?: JSONObject.NULL)
+                    .put("p25", e.p25Usd ?: JSONObject.NULL).put("titles", JSONArray(e.topTitles))
+            } ?: JSONObject.NULL)
     }
+
+    private fun JSONObject.optD(k: String): Double? = if (isNull(k) || !has(k)) null else getDouble(k)
 
     private fun fromJson(o: JSONObject): ScanItem {
         val res = MnResult(
@@ -75,7 +85,14 @@ object ItemStore {
             usedOffers = offersFromJson(o.optJSONArray("usedOffers")),
             complete = o.optBoolean("complete")
         )
+        val ebay = o.optJSONObject("ebay")?.let { e ->
+            val t = e.optJSONArray("titles")
+            EbaySummary(e.optInt("total"), e.optInt("count"), e.optD("min"), e.optD("median"), e.optD("p25"),
+                if (t == null) emptyList() else List(t.length()) { t.getString(it) })
+        }
+        // 検索途中で終了していた場合は「中断」扱い
+        val status = o.optStr("ebayStatus") ?: if (ebay != null) "ok" else "中断"
         return ScanItem(o.getString("code"), res, o.optBoolean("used", true),
-            if (o.isNull("cost")) null else o.optInt("cost"), o.optLong("time"))
+            if (o.isNull("cost")) null else o.optInt("cost"), o.optLong("time"), ebay, status)
     }
 }

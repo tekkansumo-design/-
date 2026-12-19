@@ -53,7 +53,6 @@ class MainActivity : AppCompatActivity() {
     private var busy = false
 
     // 詳細を開いたときの取得結果（同じ商品を開き直してもAPIを再度呼ばない）
-    private val ebayCache = HashMap<String, String>()
     private val englishCache = HashMap<String, String>()
     private val imageCache = HashMap<String, ByteArray>()
 
@@ -144,11 +143,9 @@ class MainActivity : AppCompatActivity() {
                 items.add(0, item)
                 ItemStore.save(this, items)
                 renderList()
-                val p = ProfitCalc.calc(res, used, cost, prefs)
-                val mark = if (p != null && p.profit >= prefs.markProfit) "★ " else ""
-                tvStatus.text = "${mark}追加：${res.title.take(30)}" +
-                    (p?.let { "  利益 %,d円".format(it.profit) } ?: "  価格データなし")
+                tvStatus.text = "追加：${res.title.take(30)}（eBay検索中…）"
                 etCost.setText("") // 次の商品用に仕入れ値をクリア
+                runEbay(item)
             }.onFailure {
                 tvStatus.text = "エラー: ${it.message}（$code）"
             }
@@ -161,7 +158,7 @@ class MainActivity : AppCompatActivity() {
         listBox.removeAllViews()
         var marked = 0
         for (item in items) {
-            val p = ProfitCalc.calc(item.res, item.used, item.cost, prefs)
+            val p = ProfitCalc.calc(item, prefs)
             val isMarked = p != null && p.profit >= prefs.markProfit
             if (isMarked) marked++
             listBox.addView(buildRow(item, p, isMarked))
@@ -202,11 +199,15 @@ class MainActivity : AppCompatActivity() {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
-        val cond = if (item.used) "中古" else "新品"
-        val profitText = p?.let { "売値 %,d円 / 利益 %,d円".format(it.sell, it.profit) } ?: "価格データなし"
-        val costText = item.cost?.let { " / 仕入 %,d円".format(it) } ?: ""
+        val sub = when {
+            p != null -> "eBay %,d円 / 仕入 %,d円 / 利益 %,d円".format(p.sell, p.cost, p.profit)
+            item.ebayStatus == null -> "eBay検索中…"
+            item.ebayStatus == "ok" && item.ebay?.count == 0 -> "eBayに該当なし"
+            item.ebayStatus == "ok" -> "国内の仕入れ価格なし（仕入れ値を入れて再検索）"
+            else -> "eBay：${item.ebayStatus}"
+        }
         col.addView(TextView(this).apply {
-            text = "$cond  $profitText$costText  ${timeFmt.format(Date(item.time))}"
+            text = "$sub  ${timeFmt.format(Date(item.time))}"
             textSize = 12f
             setTextColor(if (isMarked) Color.parseColor("#FAC775") else Color.parseColor("#878787"))
             maxLines = 1
@@ -225,7 +226,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("消す") { _, _ ->
                 items.clear()
                 ItemStore.save(this, items)
-                ebayCache.clear(); englishCache.clear(); imageCache.clear()
+                englishCache.clear(); imageCache.clear()
                 renderList()
                 tvStatus.text = "リストをクリアしました"
             }
@@ -261,7 +262,8 @@ class MainActivity : AppCompatActivity() {
         val rank = res.rank?.let { "%,d位".format(it) } ?: "取得不可（Keepaで確認）"
         box.addView(tv("JAN ${res.jan ?: "-"} / ASIN ${res.asin ?: "-"}\nランキング：$rank", 12f, "#B3B3B3"))
 
-        ProfitCalc.calc(res, item.used, item.cost, prefs)?.let { p ->
+        val p = ProfitCalc.calc(item, prefs)
+        if (p != null) {
             val good = p.profit >= prefs.markProfit
             val plus = p.profit > 0
             box.addView(TextView(this).apply {
@@ -274,10 +276,19 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
             })
-            val roi = p.roi?.let { "  ROI %.0f%%".format(it) } ?: ""
-            val cost = item.cost?.let { "%,d円".format(it) } ?: "未入力（0円で計算）"
-            box.addView(tv("売値 %,d円（%s） − 手数料等 %,d円 − 仕入 %s%s".format(p.sell, p.source, p.fees, cost, roi), 12f, "#B3B3B3"))
+            box.addView(tv(("eBay売値 %,d円（$%.2f・出品中の下位25%%）\n− eBay手数料 %,d円 − 送料 %,d円\n− 仕入 %,d円（%s）")
+                .format(p.sell, p.sellUsd, p.fees, p.ship, p.cost, p.costSource), 12f, "#B3B3B3"))
         }
+
+        val e = item.ebay
+        val rate = prefs.usdJpy
+        fun yen(usd: Double?) = usd?.let { "$%.2f（約%,d円）".format(it, (it * rate).toInt()) } ?: "-"
+        box.addView(tv(when {
+            e == null -> "eBay画像検索：${item.ebayStatus ?: "検索中…"}"
+            e.count == 0 -> "eBay画像検索（出品中）：該当なし"
+            else -> "eBay画像検索（出品中 ${e.total}件）\n最安 ${yen(e.minUsd)}\n下位25% ${yen(e.p25Usd)}\n中央値 ${yen(e.medianUsd)}\n似ている出品:\n" +
+                e.topTitles.joinToString("\n") { "　・" + it.take(60) }
+        }, 13f))
 
         val sb = StringBuilder()
         fun block(label: String, list: List<ShopOffer>) {
@@ -296,8 +307,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(8), dp(8), dp(8), dp(8))
         })
 
-        val tvEbay = tv("eBay画像検索：準備中…", 13f)
-        box.addView(tvEbay)
         val chips = ChipGroup(this)
         box.addView(chips)
         renderLinks(chips, item)
@@ -307,7 +316,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("閉じる", null)
             .show()
 
-        loadEbay(item, tvEbay, iv) { dialog.isShowing }
+        loadImage(item, iv) { dialog.isShowing }
         loadEnglish(item) { if (dialog.isShowing) renderLinks(chips, item) }
     }
 
@@ -344,49 +353,51 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    private fun loadEbay(item: ScanItem, tvEbay: TextView, iv: ImageView, alive: () -> Boolean) {
-        val res = item.res
-        fun show(text: String) = runOnUiThread { if (alive()) tvEbay.text = text }
-        imageCache[item.code]?.let { bytes ->
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { iv.setImageBitmap(it); iv.visibility = View.VISIBLE }
+    private fun loadImage(item: ScanItem, iv: ImageView, alive: () -> Boolean) {
+        fun showBytes(b: ByteArray) {
+            BitmapFactory.decodeByteArray(b, 0, b.size)?.let { iv.setImageBitmap(it); iv.visibility = View.VISIBLE }
         }
-        ebayCache[item.code]?.let { tvEbay.text = it; return }
+        imageCache[item.code]?.let { showBytes(it); return }
+        val url = item.res.imageUrl ?: return
+        Thread {
+            try {
+                val b = URL(url).openStream().use { it.readBytes() }
+                imageCache[item.code] = b
+                runOnUiThread { if (alive()) showBytes(b) }
+            } catch (_: Exception) { }
+        }.start()
+    }
 
-        val imgUrl = res.imageUrl
-        if (imgUrl == null) { tvEbay.text = "eBay画像検索：商品画像がありません"; return }
+    /** スキャン直後にeBay画像検索 → 結果をリストに保存して★を判定 */
+    private fun runEbay(item: ScanItem) {
         val id = prefs.ebayClientId
         val secret = prefs.ebayClientSecret
+        fun finish(ebay: EbaySummary?, status: String) = runOnUiThread {
+            val idx = items.indexOfFirst { it.code == item.code && it.time == item.time }
+            if (idx < 0) return@runOnUiThread
+            val updated = items[idx].copy(ebay = ebay, ebayStatus = status)
+            items[idx] = updated
+            ItemStore.save(this, items)
+            renderList()
+            val p = ProfitCalc.calc(updated, prefs)
+            val mark = if (p != null && p.profit >= prefs.markProfit) "★ " else ""
+            tvStatus.text = "$mark${updated.res.title.take(30)}" +
+                (p?.let { "  利益 %,d円".format(it.profit) } ?: "  ${status.takeIf { it != "ok" } ?: "利益計算不可"}")
+        }
+        if (id.isBlank() || secret.isBlank()) { finish(null, "設定でApp ID/Cert IDを入れてください"); return }
+        val imgUrl = item.res.imageUrl
+        if (imgUrl == null) { finish(null, "商品画像なし"); return }
         Thread {
-            val image = imageCache[item.code] ?: try {
-                URL(imgUrl).openStream().use { it.readBytes() }.also { imageCache[item.code] = it }
+            try {
+                val image = imageCache[item.code] ?: URL(imgUrl).openStream().use { it.readBytes() }
+                    .also { imageCache[item.code] = it }
+                val cat = EbayClient.categoryFor(item.res.category)
+                var r = EbayClient.searchByImage(id, secret, image, cat)
+                if (r.count == 0 && cat != null) r = EbayClient.searchByImage(id, secret, image, null)
+                finish(r, "ok")
             } catch (e: Exception) {
-                show("eBay画像検索：画像の取得に失敗 ${e.message}")
-                return@Thread
+                finish(null, "失敗 ${e.message}")
             }
-            BitmapFactory.decodeByteArray(image, 0, image.size)?.let { bmp ->
-                runOnUiThread { if (alive()) { iv.setImageBitmap(bmp); iv.visibility = View.VISIBLE } }
-            }
-            if (id.isBlank() || secret.isBlank()) {
-                show("eBay画像検索：設定でApp ID/Cert IDを入れてください")
-                return@Thread
-            }
-            show("eBay画像検索：検索中…")
-            val text = try {
-                val cat = EbayClient.categoryFor(res.category)
-                var s = EbayClient.searchByImage(id, secret, image, cat)
-                if (s.count == 0 && cat != null) s = EbayClient.searchByImage(id, secret, image, null)
-                if (s.count == 0) "eBay画像検索（出品中）：該当なし"
-                else {
-                    val rate = prefs.usdJpy
-                    fun yen(usd: Double?) = usd?.let { "$%.2f（約%,d円）".format(it, (it * rate).toInt()) } ?: "-"
-                    val tops = s.topTitles.joinToString("\n") { "　・" + it.take(60) }
-                    "eBay画像検索（出品中 ${s.total}件）\n最安 ${yen(s.minUsd)}\n中央値 ${yen(s.medianUsd)}\n似ている出品:\n$tops"
-                        .also { ebayCache[item.code] = it }
-                }
-            } catch (e: Exception) {
-                "eBay画像検索：失敗 ${e.message}"
-            }
-            show(text)
         }.start()
     }
 
