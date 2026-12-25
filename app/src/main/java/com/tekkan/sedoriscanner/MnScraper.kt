@@ -91,16 +91,16 @@ class MnScraper(private val webView: WebView) {
         }
     }
 
-    private fun decode(raw: String?): String {
-        if (raw == null || raw == "null") return ""
-        return try {
-            JSONArray("[$raw]").getString(0)
-        } catch (e: Exception) {
-            raw
-        }
-    }
-
     companion object {
+        fun decode(raw: String?): String {
+            if (raw == null || raw == "null") return ""
+            return try {
+                JSONArray("[$raw]").getString(0)
+            } catch (e: Exception) {
+                raw
+            }
+        }
+
         private const val TIMEOUT_MS = 20_000L
         private val PROGRESS = Regex("価格の取得\\s*(\\d+)\\s*/\\s*(\\d+)")
     }

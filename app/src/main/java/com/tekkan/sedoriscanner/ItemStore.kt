@@ -13,7 +13,9 @@ data class ScanItem(
     val cost: Int?,
     val time: Long,
     val ebay: EbaySummary? = null,   // eBay画像検索の結果
-    val ebayStatus: String? = null   // null=検索中 / "ok" / エラー内容
+    val ebayStatus: String? = null,  // null=検索中 / "ok" / エラー内容
+    val amazon: AmazonRank? = null,
+    val amazonStatus: String? = null // null=未取得 / "ok" / エラー内容
 )
 
 /** スキャンリストをアプリ内のファイルに保存・読込 */
@@ -64,6 +66,12 @@ object ItemStore {
             .put("imageUrl", r.imageUrl ?: JSONObject.NULL).put("complete", r.complete)
             .put("newOffers", offersToJson(r.newOffers)).put("usedOffers", offersToJson(r.usedOffers))
             .put("ebayStatus", i.ebayStatus ?: JSONObject.NULL)
+            .put("amazonStatus", i.amazonStatus ?: JSONObject.NULL)
+            .put("amazon", i.amazon?.let { a ->
+                JSONObject().put("asin", a.asin)
+                    .put("group", a.group ?: JSONObject.NULL).put("rank", a.rank ?: JSONObject.NULL)
+                    .put("sub", a.sub ?: JSONObject.NULL).put("subRank", a.subRank ?: JSONObject.NULL)
+            } ?: JSONObject.NULL)
             .put("ebay", i.ebay?.let { e ->
                 JSONObject().put("total", e.total).put("count", e.count)
                     .put("min", e.minUsd ?: JSONObject.NULL).put("median", e.medianUsd ?: JSONObject.NULL)
@@ -92,7 +100,12 @@ object ItemStore {
         }
         // 検索途中で終了していた場合は「中断」扱い
         val status = o.optStr("ebayStatus") ?: if (ebay != null) "ok" else "中断"
+        val amazon = o.optJSONObject("amazon")?.let { a ->
+            AmazonRank(a.optString("asin"), a.optStr("group"), if (a.isNull("rank")) null else a.optInt("rank"),
+                a.optStr("sub"), if (a.isNull("subRank")) null else a.optInt("subRank"))
+        }
         return ScanItem(o.getString("code"), res, o.optBoolean("used", true),
-            if (o.isNull("cost")) null else o.optInt("cost"), o.optLong("time"), ebay, status)
+            if (o.isNull("cost")) null else o.optInt("cost"), o.optLong("time"), ebay, status,
+            amazon, o.optStr("amazonStatus"))
     }
 }

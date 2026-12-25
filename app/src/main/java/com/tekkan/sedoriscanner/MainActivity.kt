@@ -39,6 +39,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var prefs: Prefs
     private lateinit var scraper: MnScraper
+    private lateinit var bookoff: BookoffLookup
 
     private lateinit var etCode: EditText
     private lateinit var etCost: EditText
@@ -63,6 +64,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         prefs = Prefs(this)
         scraper = MnScraper(findViewById<WebView>(R.id.hiddenWebView))
+        bookoff = BookoffLookup(findViewById<WebView>(R.id.hiddenWebView))
         items = ItemStore.load(this)
 
         etCode = findViewById(R.id.etCode)
@@ -105,7 +107,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun scan() {
         val options = GmsBarcodeScannerOptions.Builder()
-            .setBarcodeFormats(Barcode.FORMAT_EAN_13, Barcode.FORMAT_EAN_8, Barcode.FORMAT_UPC_A)
+            .setBarcodeFormats(Barcode.FORMAT_EAN_13, Barcode.FORMAT_EAN_8, Barcode.FORMAT_UPC_A,
+                Barcode.FORMAT_CODE_128) // CODE_128=ブックオフの値札
             .enableAutoZoom()
             .build()
         GmsBarcodeScanning.getClient(this, options).startScan()
@@ -121,8 +124,9 @@ class MainActivity : AppCompatActivity() {
             .addOnFailureListener { toast("スキャン失敗: ${it.message}") }
     }
 
-    private fun search(input: String) {
+    private fun search(input: String, costFromLabel: Boolean = false) {
         val code = input.trim().uppercase(Locale.ROOT)
+        BookoffLabel.parse(code)?.let { searchBookoff(it); return }
         if (!Regex("^(\\d{8}|\\d{12,13}|[A-Z0-9]{10})$").matches(code)) {
             toast("JAN（8/13桁）かASIN（10桁）を入力してください")
             return
@@ -146,8 +150,30 @@ class MainActivity : AppCompatActivity() {
                 tvStatus.text = "追加：${res.title.take(30)}（eBay検索中…）"
                 etCost.setText("") // 次の商品用に仕入れ値をクリア
                 runEbay(item)
+                runAmazon(item)
             }.onFailure {
+                if (costFromLabel) etCost.setText("") // 次の商品に値札の価格を持ち越さない
                 tvStatus.text = "エラー: ${it.message}（$code）"
+            }
+        }
+    }
+
+    /** ブックオフの値札：税込価格を仕入れ値に入れ、商品番号からJANを調べて通常の検索へ */
+    private fun searchBookoff(label: BookoffLabel) {
+        if (busy) { toast("前の商品を取得中です"); return }
+        busy = true
+        if (label.price > 0) etCost.setText(label.price.toString())
+        progress.visibility = View.VISIBLE
+        tvStatus.text = "ブックオフ %,d円 → JANを確認中…".format(label.price)
+        bookoff.fetchJan(label.productId) { result ->
+            busy = false
+            progress.visibility = View.INVISIBLE
+            result.onSuccess { jan ->
+                etCode.setText(jan)
+                search(jan, costFromLabel = true)
+            }.onFailure {
+                etCost.setText("") // 次の商品に仕入れ値を持ち越さない
+                tvStatus.text = "エラー: ${it.message}（${label.productId}）"
             }
         }
     }
@@ -207,7 +233,8 @@ class MainActivity : AppCompatActivity() {
             else -> "eBay：${item.ebayStatus}"
         }
         col.addView(TextView(this).apply {
-            text = "$sub  ${timeFmt.format(Date(item.time))}"
+            val rank = item.amazon?.rank?.let { "Amazon %,d位 / ".format(it) } ?: ""
+            text = "$rank$sub  ${timeFmt.format(Date(item.time))}"
             textSize = 12f
             setTextColor(if (isMarked) Color.parseColor("#FAC775") else Color.parseColor("#878787"))
             maxLines = 1
@@ -259,8 +286,16 @@ class MainActivity : AppCompatActivity() {
         }
         box.addView(iv)
         box.addView(tv(res.title, 16f, "#FFFFFF", true))
-        val rank = res.rank?.let { "%,d位".format(it) } ?: "取得不可（Keepaで確認）"
-        box.addView(tv("JAN ${res.jan ?: "-"} / ASIN ${res.asin ?: "-"}\nランキング：$rank", 12f, "#B3B3B3"))
+        val a = item.amazon
+        val rank = when {
+            a != null && (a.rank != null || a.subRank != null) -> listOfNotNull(
+                a.rank?.let { "${a.group} %,d位".format(it) }, a.subRank?.let { "${a.sub} %,d位".format(it) }
+            ).joinToString(" / ")
+            item.amazonStatus == "ok" -> if (a == null) "Amazonに該当なし" else "ランキングなし"
+            item.amazonStatus != null -> item.amazonStatus
+            else -> res.rank?.let { "%,d位".format(it) } ?: "未取得（設定でSP-APIのキーを入れると表示）"
+        }
+        box.addView(tv("JAN ${res.jan ?: "-"} / ASIN ${res.asin ?: a?.asin ?: "-"}\nランキング：$rank", 12f, "#B3B3B3"))
 
         val p = ProfitCalc.calc(item, prefs)
         if (p != null) {
@@ -331,7 +366,7 @@ class MainActivity : AppCompatActivity() {
             "メルカリ売切" to "https://jp.mercari.com/search?keyword=$kw&status=sold_out",
             "ヤフオク落札" to "https://auctions.yahoo.co.jp/closedsearch/closedsearch?p=$kw",
         )
-        res.asin?.let { links.add(1, "Keepa" to "https://keepa.com/#!product/5-$it") }
+        (res.asin ?: item.amazon?.asin)?.let { links.add(1, "Keepa" to "https://keepa.com/#!product/5-$it") }
         englishCache[item.code]?.let {
             links.add(3, "eBay売れた(英題)" to "https://www.ebay.com/sch/i.html?_nkw=${enc(it)}&LH_Sold=1&LH_Complete=1")
         }
@@ -401,6 +436,31 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    /** キーが設定済みのときだけ、Amazonランキングを取得してリストに保存 */
+    private fun runAmazon(item: ScanItem) {
+        val id = prefs.spapiClientId
+        val secret = prefs.spapiClientSecret
+        val refresh = prefs.spapiRefreshToken
+        if (id.isBlank() || secret.isBlank() || refresh.isBlank()) return
+        Thread {
+            var rank: AmazonRank? = null
+            val status = try {
+                rank = AmazonClient.fetchRank(id, secret, refresh, item.code, item.res.asin)
+                "ok"
+            } catch (e: Exception) {
+                "失敗 ${e.message}"
+            }
+            runOnUiThread {
+                val idx = items.indexOfFirst { it.code == item.code && it.time == item.time }
+                if (idx >= 0) {
+                    items[idx] = items[idx].copy(amazon = rank, amazonStatus = status)
+                    ItemStore.save(this, items)
+                    renderList()
+                }
+            }
+        }.start()
+    }
+
     // ---------- 設定 ----------
 
     private fun showSettings() {
@@ -445,6 +505,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         scraper.cancel()
+        bookoff.cancel()
         super.onDestroy()
     }
 }

@@ -13,9 +13,13 @@ data class Field(
 class Prefs(ctx: Context) {
     private val sp = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
-    fun getS(key: String, def: String): String = sp.getString(key, null)?.takeIf { it.isNotBlank() } ?: def
+    // Amazonのキーはバックアップ対象外の別ファイルに置く
+    private val spAmazon = ctx.getSharedPreferences("spapi", Context.MODE_PRIVATE)
+    private fun store(key: String) = if (key.startsWith("spapi")) spAmazon else sp
+
+    fun getS(key: String, def: String): String = store(key).getString(key, null)?.takeIf { it.isNotBlank() } ?: def
     private fun getD(key: String, def: String): Double = getS(key, def).toDoubleOrNull() ?: def.toDouble()
-    fun put(key: String, v: String) = sp.edit().putString(key, v).apply()
+    fun put(key: String, v: String) = store(key).edit().putString(key, v).apply()
 
     val ebayFeeRate get() = getD("ebayFeeRate", "16")
     val shipping get() = getD("shipping", "1500").toInt()
@@ -27,6 +31,9 @@ class Prefs(ctx: Context) {
     val claudeApiKey get() = getS("claudeApiKey", "")
     val ebayClientId get() = getS("ebayClientId", "")
     val ebayClientSecret get() = getS("ebayClientSecret", "")
+    val spapiClientId get() = getS("spapiClientId", "")
+    val spapiClientSecret get() = getS("spapiClientSecret", "")
+    val spapiRefreshToken get() = getS("spapiRefreshToken", "")
 
     companion object {
         val FIELDS = listOf(
@@ -36,6 +43,9 @@ class Prefs(ctx: Context) {
             Field("usdJpy", "ドル円レート", "150"),
             Field("ebayClientId", "eBay App ID（Client ID）", "", numeric = false),
             Field("ebayClientSecret", "eBay Cert ID（Client Secret）", "", numeric = false, secret = true),
+            Field("spapiClientId", "Amazon SP-API クライアントID", "", numeric = false),
+            Field("spapiClientSecret", "Amazon SP-API クライアントシークレット", "", numeric = false, secret = true),
+            Field("spapiRefreshToken", "Amazon SP-API リフレッシュトークン", "", numeric = false, secret = true),
             Field("claudeApiKey", "Claude APIキー（英題作成用・空欄なら無料の手段）", "", numeric = false, secret = true)
         )
     }
